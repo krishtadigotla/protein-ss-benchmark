@@ -14,8 +14,12 @@ for path in (DATA_DIR, RESULTS_DIR):
 
 RANDOM_STATE = 42
 
-DATASET_NAME = "UCI Protein Secondary Structure Data"
-UCI_BASE_URL = "https://archive.ics.uci.edu/ml/machine-learning-databases/protein/"
+DATASET_NAME = "Protein Data"
+DATASET_PAGE_URL = "https://archive.ics.uci.edu/dataset/154/protein+data"
+DATASET_DOI_URL = "https://doi.org/10.24432/C5N88K"
+DATASET_DOWNLOAD_URL = (
+    "https://archive.ics.uci.edu/ml/machine-learning-databases/protein/protein.zip"
+)
 DATASET_ZIP_NAME = "protein.zip"
 DATASET_ZIP_PATH = DATA_DIR / DATASET_ZIP_NAME
 DATASET_DATA_FILE = "secondary-structure.data"

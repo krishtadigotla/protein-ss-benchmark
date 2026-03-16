@@ -1,8 +1,10 @@
 # Results Summary
 
 ## Dataset
-- **Name:** UCI Protein Secondary Structure Data
-- **Source:** https://archive.ics.uci.edu/ml/machine-learning-databases/protein/protein.zip
+- **Name:** Protein Data
+- **Source page:** https://archive.ics.uci.edu/dataset/154/protein+data
+- **DOI:** https://doi.org/10.24432/C5N88K
+- **Download archive:** https://archive.ics.uci.edu/ml/machine-learning-databases/protein/protein.zip
 - **Samples:** 21617
 - **Features:** 130
 - **Classes:** 3

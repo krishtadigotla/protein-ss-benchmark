@@ -28,6 +28,8 @@ class DatasetSummary:
 
     name: str
     source: str
+    doi: str
+    download_source: str
     n_samples: int
     n_features: int
     class_labels: list[str]
@@ -100,6 +102,8 @@ def _build_dataset_summary(dataset_meta: dict[str, Any]) -> DatasetSummary:
     return DatasetSummary(
         name=str(dataset_meta.get("name", DATASET_NAME)),
         source=str(dataset_meta.get("source_url", dataset_meta.get("source", ""))),
+        doi=str(dataset_meta.get("doi_url", "")),
+        download_source=str(dataset_meta.get("download_url", "")),
         n_samples=n_samples,
         n_features=int(dataset_meta.get("n_features", 0)),
         class_labels=[str(label) for label in class_labels],
@@ -307,13 +311,21 @@ def generate_results_summary(
         )
         for label in dataset_summary.class_labels
     ]
+    download_source_line = ""
+    if dataset_summary.download_source:
+        download_source_line = (
+            f"- **Download archive:** {dataset_summary.download_source}\n"
+        )
+    doi_line = ""
+    if dataset_summary.doi:
+        doi_line = f"- **DOI:** {dataset_summary.doi}\n"
 
     markdown = f"""# Results Summary
 
 ## Dataset
 - **Name:** {dataset_summary.name}
-- **Source:** {dataset_summary.source}
-- **Samples:** {dataset_summary.n_samples}
+- **Source page:** {dataset_summary.source}
+{doi_line}{download_source_line}- **Samples:** {dataset_summary.n_samples}
 - **Features:** {dataset_summary.n_features}
 - **Classes:** {len(dataset_summary.class_labels)}
 - **Class distribution:**

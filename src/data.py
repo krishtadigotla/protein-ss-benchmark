@@ -13,10 +13,12 @@ import pandas as pd
 from src.config import (
     DATA_DIR,
     DATASET_DATA_PATH,
+    DATASET_DOWNLOAD_URL,
+    DATASET_DOI_URL,
     DATASET_NAME,
+    DATASET_PAGE_URL,
     DATASET_ZIP_NAME,
     DATASET_ZIP_PATH,
-    UCI_BASE_URL,
 )
 from src.utils import (
     LogStyle,
@@ -65,6 +67,8 @@ class DatasetInfo:
 
     name: str
     source_url: str
+    doi_url: str
+    download_url: str
     data_path: Path
     n_samples: int
     n_features: int
@@ -98,10 +102,10 @@ def download_and_prepare_dataset(force_redownload: bool = False) -> Path:
         log(f"Removing existing archive: {DATASET_ZIP_PATH}", level=LogStyle.warn)
         DATASET_ZIP_PATH.unlink(missing_ok=True)
 
-    source_url = f"{UCI_BASE_URL}{DATASET_ZIP_NAME}"
+    download_url = DATASET_DOWNLOAD_URL
     if not path_exists_and_nonempty(DATASET_ZIP_PATH):
         try:
-            _download_file(source_url, DATASET_ZIP_PATH)
+            _download_file(download_url, DATASET_ZIP_PATH)
         except Exception as exc:  # pragma: no cover - depends on network/runtime
             print_section("MANUAL DOWNLOAD REQUIRED")
             log(
@@ -109,7 +113,7 @@ def download_and_prepare_dataset(force_redownload: bool = False) -> Path:
                 f"`{DATASET_ZIP_NAME}` in `{DATA_DIR}`.",
                 level=LogStyle.error,
             )
-            log(f"Source URL: {source_url}", level=LogStyle.info)
+            log(f"Download URL: {download_url}", level=LogStyle.info)
             raise RuntimeError("Dataset download failed.") from exc
 
     print_section("EXTRACTING DATASET")
@@ -293,7 +297,9 @@ def build_dataset_info(dataset_frame: pd.DataFrame, data_path: Path) -> DatasetI
 
     return DatasetInfo(
         name=DATASET_NAME,
-        source_url=f"{UCI_BASE_URL}{DATASET_ZIP_NAME}",
+        source_url=DATASET_PAGE_URL,
+        doi_url=DATASET_DOI_URL,
+        download_url=DATASET_DOWNLOAD_URL,
         data_path=data_path,
         n_samples=n_samples,
         n_features=n_features,
@@ -308,9 +314,11 @@ def print_integrity_report(info: DatasetInfo) -> None:
     """Log dataset metadata in a compact, human-readable format."""
     print_section("DATASET INTEGRITY CHECK")
     log(f"Dataset: {info.name}", level=LogStyle.info)
-    log(f"Source:  {info.source_url}", level=LogStyle.info)
-    log(f"Local:   {info.data_path}", level=LogStyle.info)
-    log(f"Samples: {info.n_samples}", level=LogStyle.info)
+    log(f"Source:   {info.source_url}", level=LogStyle.info)
+    log(f"DOI:      {info.doi_url}", level=LogStyle.info)
+    log(f"Download: {info.download_url}", level=LogStyle.info)
+    log(f"Local:    {info.data_path}", level=LogStyle.info)
+    log(f"Samples:  {info.n_samples}", level=LogStyle.info)
     log(f"Features: {info.n_features}", level=LogStyle.info)
     log(f"Classes: {len(info.class_labels)}", level=LogStyle.info)
     log(
