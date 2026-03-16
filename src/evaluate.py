@@ -1,58 +1,47 @@
-"""
-evaluate.py
-
-Training + evaluation utilities for the Protein Secondary Structure benchmarking project.
-
-This module produces ALL Phase-1 experimental outputs under results/:
-- metrics_test.csv
-- metrics_cv.csv
-- per_class_metrics_<model>.csv
-- confusion_matrix_<model>.png
-- calibration_curve_<model>.png
-- metrics_barplot.png
-
-Key design principles:
-- Reproducibility (fixed RANDOM_STATE, fixed CV folds)
-- No leakage (SVM must be a Pipeline with StandardScaler — handled in models.py)
-- Conservative reporting (macro metrics + per-class + calibration + ECE)
-- Robust plotting + file outputs for direct insertion into the paper
-"""
+"""Training, evaluation, and artifact generation for the benchmark."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Dict, List, Tuple
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
-import numpy as np
-import pandas as pd
+import matplotlib
+
+matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
 import seaborn as sns
-
 from sklearn.base import BaseEstimator
-from sklearn.metrics import accuracy_score, precision_recall_fscore_support, confusion_matrix
-from sklearn.model_selection import StratifiedKFold, train_test_split, cross_validate
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    precision_recall_fscore_support,
+)
+from sklearn.model_selection import StratifiedKFold, cross_validate, train_test_split
 
 from src.config import (
-    RESULTS_DIR,
-    FIG_DPI,
-    RANDOM_STATE,
-    TEST_SIZE,
-    CV_FOLDS,
     CALIBRATION_BINS,
-    MODEL_RANDOM_FOREST,
-    MODEL_LINEAR_SVM,
+    CONFUSION_MATRIX_CMAP,
+    CV_FOLDS,
+    FIG_DPI,
     MODEL_GAUSSIAN_NB,
+    MODEL_LINEAR_SVM,
+    MODEL_RANDOM_FOREST,
+    RANDOM_STATE,
+    RESULTS_DIR,
+    TEST_SIZE,
+    model_display_name,
+    model_sort_key,
 )
-from src.utils import ensure_dir, log, print_section, require, LogStyle
+from src.utils import LogStyle, ensure_dir, log, print_section, require
 
-
-# =========================
-# Data containers
-# =========================
 
 @dataclass(frozen=True)
 class TestMetrics:
+    """Held-out test metrics for a single model."""
+
     model_name: str
     accuracy: float
     macro_precision: float
@@ -63,6 +52,8 @@ class TestMetrics:
 
 @dataclass(frozen=True)
 class CVMetrics:
+    """Cross-validation metrics for a single model."""
+
     model_name: str
     accuracy_mean: float
     accuracy_std: float
@@ -74,59 +65,49 @@ class CVMetrics:
     macro_f1_std: float
 
 
-# =========================
-# Split
-# =========================
-
-def split_data(X: np.ndarray, y: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """
-    Stratified train/test split (70/30 by default) with fixed RANDOM_STATE.
-
-    Returns:
-        X_train, X_test, y_train, y_test
-    """
-    require(X.ndim == 2, f"Expected X to be 2D, got shape={X.shape}")
-    require(y.ndim == 1, f"Expected y to be 1D, got shape={y.shape}")
-    require(X.shape[0] == y.shape[0], "X and y must have same number of rows.")
+def split_data(
+    features: np.ndarray,
+    labels: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Perform a reproducible stratified train/test split."""
+    require(features.ndim == 2, f"Expected 2D features, got {features.shape}")
+    require(labels.ndim == 1, f"Expected 1D labels, got {labels.shape}")
+    require(
+        features.shape[0] == labels.shape[0],
+        "Features and labels must contain the same number of rows.",
+    )
 
     return train_test_split(
-        X,
-        y,
+        features,
+        labels,
         test_size=TEST_SIZE,
-        stratify=y,
+        stratify=labels,
         random_state=RANDOM_STATE,
     )
 
 
-# =========================
-# Metrics helpers
-# =========================
-
-def _macro_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Tuple[float, float, float, float]:
-    """
-    Compute accuracy and macro-averaged precision/recall/F1.
-
-    Returns:
-        accuracy, macro_precision, macro_recall, macro_f1
-    """
-    acc = float(accuracy_score(y_true, y_pred))
-    p, r, f1, _ = precision_recall_fscore_support(
-        y_true, y_pred, average="macro", zero_division=0
+def _macro_metrics(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+) -> tuple[float, float, float, float]:
+    """Compute accuracy and macro-averaged precision/recall/F1."""
+    accuracy = float(accuracy_score(y_true, y_pred))
+    precision, recall, f1_score, _ = precision_recall_fscore_support(
+        y_true,
+        y_pred,
+        average="macro",
+        zero_division=0,
     )
-    return acc, float(p), float(r), float(f1)
+    return accuracy, float(precision), float(recall), float(f1_score)
 
 
-def per_class_metrics_df(y_true: np.ndarray, y_pred: np.ndarray, labels: List) -> pd.DataFrame:
-    """
-    Produce per-class precision/recall/F1/support as a DataFrame.
-
-    Args:
-        labels: ordered list of class labels for stable table ordering.
-
-    Returns:
-        DataFrame with columns: label, precision, recall, f1, support
-    """
-    p, r, f1, sup = precision_recall_fscore_support(
+def per_class_metrics_df(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    labels: list[str],
+) -> pd.DataFrame:
+    """Build a per-class metrics table for export."""
+    precision, recall, f1_score, support = precision_recall_fscore_support(
         y_true,
         y_pred,
         labels=labels,
@@ -135,156 +116,151 @@ def per_class_metrics_df(y_true: np.ndarray, y_pred: np.ndarray, labels: List) -
     )
     return pd.DataFrame(
         {
-            "label": [str(l) for l in labels],
-            "precision": p.astype(float),
-            "recall": r.astype(float),
-            "f1": f1.astype(float),
-            "support": sup.astype(int),
+            "label": [str(label) for label in labels],
+            "precision": precision.astype(float),
+            "recall": recall.astype(float),
+            "f1": f1_score.astype(float),
+            "support": support.astype(int),
         }
     )
 
 
-# =========================
-# Calibration / ECE (multiclass using top-label confidence)
-# =========================
+def compute_ece_multiclass(
+    y_true_idx: np.ndarray,
+    probabilities: np.ndarray,
+    n_bins: int = CALIBRATION_BINS,
+) -> float:
+    """Compute multiclass expected calibration error with top-label confidence."""
+    require(
+        probabilities.ndim == 2, f"Expected 2D probabilities, got {probabilities.shape}"
+    )
+    require(
+        probabilities.shape[0] == y_true_idx.shape[0],
+        "Predictions and labels must align.",
+    )
 
-def compute_ece_multiclass(y_true_idx: np.ndarray, proba: np.ndarray, n_bins: int = 10) -> float:
-    """
-    Expected Calibration Error (ECE) for multiclass using top-label confidence.
-
-    For each sample i:
-        confidence_i = max_j p(y=j|x_i)
-        prediction_i = argmax_j p(y=j|x_i)
-        correct_i    = 1(prediction_i == y_true_idx_i)
-
-    Bin by confidence into n_bins bins and compute:
-        ECE = sum_k (n_k / n) * |acc_k - conf_k|
-
-    Args:
-        y_true_idx: integer-coded labels in [0..K-1], shape (n_samples,)
-        proba: predicted probabilities, shape (n_samples, n_classes)
-        n_bins: number of bins
-
-    Returns:
-        ECE in [0, 1]
-    """
-    require(proba.ndim == 2, f"proba must be 2D, got {proba.shape}")
-    require(proba.shape[0] == y_true_idx.shape[0], "proba and y_true must align")
-
-    confidences = np.max(proba, axis=1)
-    preds = np.argmax(proba, axis=1)
-    correct = (preds == y_true_idx).astype(float)
+    confidences = np.max(probabilities, axis=1)
+    predictions = np.argmax(probabilities, axis=1)
+    correct = (predictions == y_true_idx).astype(float)
 
     bin_edges = np.linspace(0.0, 1.0, n_bins + 1)
     ece = 0.0
-    n = float(len(confidences))
+    sample_count = float(len(confidences))
 
-    for b in range(n_bins):
-        lo, hi = bin_edges[b], bin_edges[b + 1]
-        if b == n_bins - 1:
-            mask = (confidences >= lo) & (confidences <= hi)
+    for index in range(n_bins):
+        lower, upper = bin_edges[index], bin_edges[index + 1]
+        if index == n_bins - 1:
+            mask = (confidences >= lower) & (confidences <= upper)
         else:
-            mask = (confidences >= lo) & (confidences < hi)
+            mask = (confidences >= lower) & (confidences < upper)
 
         if not np.any(mask):
             continue
 
-        bin_conf = float(np.mean(confidences[mask]))
-        bin_acc = float(np.mean(correct[mask]))
-        bin_weight = float(np.sum(mask)) / n
-        ece += bin_weight * abs(bin_acc - bin_conf)
+        mean_confidence = float(np.mean(confidences[mask]))
+        mean_accuracy = float(np.mean(correct[mask]))
+        weight = float(np.sum(mask)) / sample_count
+        ece += weight * abs(mean_accuracy - mean_confidence)
 
     return float(ece)
 
 
-def calibration_curve_points(y_true_idx: np.ndarray, proba: np.ndarray, n_bins: int = 10) -> Tuple[np.ndarray, np.ndarray]:
-    """
-    Reliability diagram points (top-label confidence):
-        x = mean confidence in bin
-        y = empirical accuracy in bin
-
-    Bins with no samples are omitted.
-    """
-    confidences = np.max(proba, axis=1)
-    preds = np.argmax(proba, axis=1)
-    correct = (preds == y_true_idx).astype(float)
+def calibration_curve_points(
+    y_true_idx: np.ndarray,
+    probabilities: np.ndarray,
+    n_bins: int = CALIBRATION_BINS,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the reliability-diagram coordinates for top-label confidence."""
+    confidences = np.max(probabilities, axis=1)
+    predictions = np.argmax(probabilities, axis=1)
+    correct = (predictions == y_true_idx).astype(float)
 
     bin_edges = np.linspace(0.0, 1.0, n_bins + 1)
-    confs: List[float] = []
-    accs: List[float] = []
+    mean_confidences: list[float] = []
+    mean_accuracies: list[float] = []
 
-    for b in range(n_bins):
-        lo, hi = bin_edges[b], bin_edges[b + 1]
-        if b == n_bins - 1:
-            mask = (confidences >= lo) & (confidences <= hi)
+    for index in range(n_bins):
+        lower, upper = bin_edges[index], bin_edges[index + 1]
+        if index == n_bins - 1:
+            mask = (confidences >= lower) & (confidences <= upper)
         else:
-            mask = (confidences >= lo) & (confidences < hi)
+            mask = (confidences >= lower) & (confidences < upper)
 
         if not np.any(mask):
             continue
 
-        confs.append(float(np.mean(confidences[mask])))
-        accs.append(float(np.mean(correct[mask])))
+        mean_confidences.append(float(np.mean(confidences[mask])))
+        mean_accuracies.append(float(np.mean(correct[mask])))
 
-    return np.array(confs, dtype=float), np.array(accs, dtype=float)
+    return np.array(mean_confidences, dtype=float), np.array(
+        mean_accuracies, dtype=float
+    )
 
 
-# =========================
-# Plotting
-# =========================
-
-def plot_confusion_matrix(cm: np.ndarray, labels: List, title: str, out_path: str) -> None:
-    """Save a confusion matrix heatmap as PNG."""
+def plot_confusion_matrix(
+    confusion: np.ndarray,
+    labels: list[str],
+    title: str,
+    output_path: Path,
+) -> None:
+    """Save a confusion matrix heatmap as a PNG."""
     ensure_dir(RESULTS_DIR)
 
     plt.figure(figsize=(9, 7))
     sns.heatmap(
-        cm,
+        confusion,
         annot=False,
-        cmap="Blues",
-        xticklabels=[str(l) for l in labels],
-        yticklabels=[str(l) for l in labels],
+        cmap=CONFUSION_MATRIX_CMAP,
+        xticklabels=[str(label) for label in labels],
+        yticklabels=[str(label) for label in labels],
         cbar=True,
     )
     plt.title(title)
     plt.xlabel("Predicted label")
     plt.ylabel("True label")
     plt.tight_layout()
-    plt.savefig(out_path, dpi=FIG_DPI)
+    plt.savefig(output_path, dpi=FIG_DPI)
     plt.close()
 
 
-def plot_calibration_curve(y_true_idx: np.ndarray, proba: np.ndarray, title: str, out_path: str, n_bins: int = 10) -> float:
-    """
-    Plot multiclass reliability diagram using top-label confidence and return ECE.
-    """
+def plot_calibration_curve(
+    y_true_idx: np.ndarray,
+    probabilities: np.ndarray,
+    title: str,
+    output_path: Path,
+    n_bins: int = CALIBRATION_BINS,
+) -> float:
+    """Plot a top-label reliability diagram and return the ECE."""
     ensure_dir(RESULTS_DIR)
 
-    ece = compute_ece_multiclass(y_true_idx, proba, n_bins=n_bins)
-    confs, accs = calibration_curve_points(y_true_idx, proba, n_bins=n_bins)
+    ece = compute_ece_multiclass(y_true_idx, probabilities, n_bins=n_bins)
+    mean_confidences, mean_accuracies = calibration_curve_points(
+        y_true_idx,
+        probabilities,
+        n_bins=n_bins,
+    )
 
     plt.figure(figsize=(7, 6))
-    plt.plot([0, 1], [0, 1], linestyle="--")  # perfect calibration reference
-    plt.plot(confs, accs, marker="o")
+    plt.plot([0, 1], [0, 1], linestyle="--", color="black")
+    plt.plot(mean_confidences, mean_accuracies, marker="o")
     plt.xlim(0, 1)
     plt.ylim(0, 1)
     plt.xlabel("Mean predicted confidence (top-label)")
     plt.ylabel("Empirical accuracy")
     plt.title(f"{title}\nECE={ece:.4f}")
     plt.tight_layout()
-    plt.savefig(out_path, dpi=FIG_DPI)
+    plt.savefig(output_path, dpi=FIG_DPI)
     plt.close()
 
-    return float(ece)
+    return ece
 
 
-def plot_metrics_barplot(metrics_df: pd.DataFrame, out_path: str) -> None:
-    """
-    Bar chart comparing test metrics across models.
-    Expects columns:
-        model_name, accuracy, macro_precision, macro_recall, macro_f1
-    """
+def plot_metrics_barplot(metrics_df: pd.DataFrame, output_path: Path) -> None:
+    """Create a grouped bar plot comparing the key test metrics."""
     ensure_dir(RESULTS_DIR)
+
+    ordered_model_names = sorted(metrics_df["model_name"].tolist(), key=model_sort_key)
+    ordered_labels = [model_display_name(name) for name in ordered_model_names]
 
     plot_df = metrics_df.melt(
         id_vars=["model_name"],
@@ -292,25 +268,26 @@ def plot_metrics_barplot(metrics_df: pd.DataFrame, out_path: str) -> None:
         var_name="metric",
         value_name="value",
     )
+    plot_df["model"] = pd.Categorical(
+        plot_df["model_name"].map(model_display_name),
+        categories=ordered_labels,
+        ordered=True,
+    )
 
     plt.figure(figsize=(10, 6))
-    sns.barplot(data=plot_df, x="model_name", y="value", hue="metric")
+    sns.barplot(data=plot_df, x="model", y="value", hue="metric")
     plt.ylim(0, 1)
     plt.xlabel("Model")
     plt.ylabel("Score")
-    plt.title("Test Set Performance Comparison (Macro Metrics)")
+    plt.title("Test Set Performance Comparison")
     plt.tight_layout()
-    plt.savefig(out_path, dpi=FIG_DPI)
+    plt.savefig(output_path, dpi=FIG_DPI)
     plt.close()
 
 
-# =========================
-# Core evaluation
-# =========================
-
-def _label_to_index_mapping(labels: List) -> Dict:
-    """Map original labels to integer indices [0..K-1]."""
-    return {lab: i for i, lab in enumerate(labels)}
+def _label_to_index_mapping(labels: list[str]) -> dict[str, int]:
+    """Map original labels to integer indices in a stable order."""
+    return {label: index for index, label in enumerate(labels)}
 
 
 def evaluate_single_model(
@@ -320,77 +297,67 @@ def evaluate_single_model(
     y_train: np.ndarray,
     X_test: np.ndarray,
     y_test: np.ndarray,
-    labels: List,
-) -> Tuple[TestMetrics, pd.DataFrame]:
-    """
-    Train a model on train split, evaluate on test split, and write plots/csvs.
-
-    Side effects:
-        - results/per_class_metrics_<model>.csv
-        - results/confusion_matrix_<model>.png
-        - results/calibration_curve_<model>.png
-
-    Returns:
-        TestMetrics, per_class_df
-    """
+    labels: list[str],
+) -> tuple[TestMetrics, pd.DataFrame]:
+    """Fit one model, evaluate it, and write its per-model artifacts."""
     ensure_dir(RESULTS_DIR)
 
     model.fit(X_train, y_train)
-    y_pred = model.predict(X_test)
+    predictions = model.predict(X_test)
 
-    acc, mp, mr, mf1 = _macro_metrics(y_test, y_pred)
+    accuracy, macro_precision, macro_recall, macro_f1 = _macro_metrics(
+        y_test, predictions
+    )
 
-    # Per-class metrics CSV
-    per_class_df = per_class_metrics_df(y_test, y_pred, labels=labels)
-    (RESULTS_DIR / f"per_class_metrics_{model_name}.csv").write_text("")  # ensure path exists
-    per_class_out = RESULTS_DIR / f"per_class_metrics_{model_name}.csv"
-    per_class_df.to_csv(per_class_out, index=False)
+    per_class_df = per_class_metrics_df(y_test, predictions, labels=labels)
+    per_class_path = RESULTS_DIR / f"per_class_metrics_{model_name}.csv"
+    per_class_df.to_csv(per_class_path, index=False)
 
-    # Confusion matrix PNG
-    cm = confusion_matrix(y_test, y_pred, labels=labels)
-    cm_out = RESULTS_DIR / f"confusion_matrix_{model_name}.png"
-    plot_confusion_matrix(cm, labels, f"Confusion Matrix — {model_name}", str(cm_out))
+    display_name = model_display_name(model_name)
 
-    # Calibration PNG + ECE
+    confusion = confusion_matrix(y_test, predictions, labels=labels)
+    plot_confusion_matrix(
+        confusion=confusion,
+        labels=labels,
+        title=f"Confusion Matrix - {display_name}",
+        output_path=RESULTS_DIR / f"confusion_matrix_{model_name}.png",
+    )
+
     require(
         hasattr(model, "predict_proba"),
-        f"Model {model_name} does not support predict_proba(). "
-        "For SVM ensure probability=True (handled in models.py).",
+        f"Model `{model_name}` must support predict_proba().",
     )
-    proba = model.predict_proba(X_test)
+    probabilities = model.predict_proba(X_test)
 
     label_to_idx = _label_to_index_mapping(labels)
-    y_test_idx = np.array([label_to_idx[v] for v in y_test], dtype=int)
+    y_test_idx = np.array([label_to_idx[label] for label in y_test], dtype=int)
 
-    cal_out = RESULTS_DIR / f"calibration_curve_{model_name}.png"
     ece = plot_calibration_curve(
         y_true_idx=y_test_idx,
-        proba=proba,
-        title=f"Calibration Curve — {model_name}",
-        out_path=str(cal_out),
-        n_bins=CALIBRATION_BINS,
+        probabilities=probabilities,
+        title=f"Calibration Curve - {display_name}",
+        output_path=RESULTS_DIR / f"calibration_curve_{model_name}.png",
     )
 
     return (
         TestMetrics(
             model_name=model_name,
-            accuracy=acc,
-            macro_precision=mp,
-            macro_recall=mr,
-            macro_f1=mf1,
+            accuracy=accuracy,
+            macro_precision=macro_precision,
+            macro_recall=macro_recall,
+            macro_f1=macro_f1,
             ece=ece,
         ),
         per_class_df,
     )
 
 
-def run_cross_validation(models: Dict[str, BaseEstimator], X_train: np.ndarray, y_train: np.ndarray) -> List[CVMetrics]:
-    """
-    Stratified k-fold cross-validation on TRAINING DATA ONLY.
-
-    Returns:
-        List of CVMetrics for each model
-    """
+def run_cross_validation(
+    models: dict[str, BaseEstimator],
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+) -> list[CVMetrics]:
+    """Run stratified cross-validation on the training split only."""
     cv = StratifiedKFold(n_splits=CV_FOLDS, shuffle=True, random_state=RANDOM_STATE)
     scoring = {
         "accuracy": "accuracy",
@@ -399,10 +366,9 @@ def run_cross_validation(models: Dict[str, BaseEstimator], X_train: np.ndarray, 
         "macro_f1": "f1_macro",
     }
 
-    out: List[CVMetrics] = []
-
+    output: list[CVMetrics] = []
     for model_name, model in models.items():
-        res = cross_validate(
+        results = cross_validate(
             model,
             X_train,
             y_train,
@@ -412,126 +378,95 @@ def run_cross_validation(models: Dict[str, BaseEstimator], X_train: np.ndarray, 
             return_train_score=False,
         )
 
-        out.append(
+        output.append(
             CVMetrics(
                 model_name=model_name,
-                accuracy_mean=float(np.mean(res["test_accuracy"])),
-                accuracy_std=float(np.std(res["test_accuracy"], ddof=0)),
-                macro_precision_mean=float(np.mean(res["test_macro_precision"])),
-                macro_precision_std=float(np.std(res["test_macro_precision"], ddof=0)),
-                macro_recall_mean=float(np.mean(res["test_macro_recall"])),
-                macro_recall_std=float(np.std(res["test_macro_recall"], ddof=0)),
-                macro_f1_mean=float(np.mean(res["test_macro_f1"])),
-                macro_f1_std=float(np.std(res["test_macro_f1"], ddof=0)),
+                accuracy_mean=float(np.mean(results["test_accuracy"])),
+                accuracy_std=float(np.std(results["test_accuracy"], ddof=0)),
+                macro_precision_mean=float(np.mean(results["test_macro_precision"])),
+                macro_precision_std=float(
+                    np.std(results["test_macro_precision"], ddof=0)
+                ),
+                macro_recall_mean=float(np.mean(results["test_macro_recall"])),
+                macro_recall_std=float(np.std(results["test_macro_recall"], ddof=0)),
+                macro_f1_mean=float(np.mean(results["test_macro_f1"])),
+                macro_f1_std=float(np.std(results["test_macro_f1"], ddof=0)),
             )
         )
 
-    return out
+    return output
 
 
 def run_full_evaluation(
-    models: Dict[str, BaseEstimator],
-    X: np.ndarray,
-    y: np.ndarray,
-) -> Tuple[pd.DataFrame, pd.DataFrame, Dict[str, pd.DataFrame]]:
-    """
-    Full evaluation pipeline:
-    - Split data
-    - Evaluate each model on test set (metrics + plots + per-class CSV)
-    - Run CV on training set only
-    - Save metrics_test.csv, metrics_cv.csv, metrics_barplot.png
-
-    Returns:
-        metrics_test_df, metrics_cv_df, per_class_dfs
-    """
+    models: dict[str, BaseEstimator],
+    features: np.ndarray,
+    labels: np.ndarray,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, pd.DataFrame]]:
+    """Run the full benchmark and write all report-ready artifacts."""
     ensure_dir(RESULTS_DIR)
 
     print_section("SPLITTING DATA")
-    X_train, X_test, y_train, y_test = split_data(X, y)
+    X_train, X_test, y_train, y_test = split_data(features, labels)
 
-    # Stable label ordering for consistent tables/plots
-    labels = list(np.unique(y))
-    labels = sorted(labels, key=lambda v: str(v))
-
+    label_order = sorted(np.unique(labels).astype(str).tolist(), key=str)
     log(
-        f"Train size: {X_train.shape[0]} | Test size: {X_test.shape[0]} | Classes: {len(labels)}",
+        (
+            f"Train size: {X_train.shape[0]} | Test size: {X_test.shape[0]} | "
+            f"Classes: {len(label_order)}"
+        ),
         level=LogStyle.info,
     )
 
-    # Test set evaluation
     print_section("TEST SET EVALUATION")
-    test_rows: List[dict] = []
-    per_class_dfs: Dict[str, pd.DataFrame] = {}
+    test_metrics_rows: list[dict[str, float | str]] = []
+    per_class_tables: dict[str, pd.DataFrame] = {}
 
-    for model_name, model in models.items():
-        log(f"Evaluating model: {model_name}", level=LogStyle.info)
-        tm, per_df = evaluate_single_model(
-            model=model,
+    for model_name in sorted(models, key=model_sort_key):
+        log(f"Evaluating model: {model_display_name(model_name)}", level=LogStyle.info)
+        test_metrics, per_class_df = evaluate_single_model(
+            model=models[model_name],
             model_name=model_name,
             X_train=X_train,
             y_train=y_train,
             X_test=X_test,
             y_test=y_test,
-            labels=labels,
+            labels=label_order,
         )
-        per_class_dfs[model_name] = per_df
-        test_rows.append(
-            {
-                "model_name": tm.model_name,
-                "accuracy": tm.accuracy,
-                "macro_precision": tm.macro_precision,
-                "macro_recall": tm.macro_recall,
-                "macro_f1": tm.macro_f1,
-                "ece": tm.ece,
-            }
+        per_class_tables[model_name] = per_class_df
+        test_metrics_rows.append(asdict(test_metrics))
+        log(
+            (
+                f"{model_display_name(model_name)}: "
+                f"acc={test_metrics.accuracy:.4f} "
+                f"macroF1={test_metrics.macro_f1:.4f} "
+                f"ece={test_metrics.ece:.4f}"
+            ),
+            level=LogStyle.success,
         )
-        log(f"{model_name}: acc={tm.accuracy:.4f} macroF1={tm.macro_f1:.4f} ece={tm.ece:.4f}", level=LogStyle.success)
 
-    metrics_test_df = pd.DataFrame(test_rows).sort_values("model_name").reset_index(drop=True)
-    metrics_test_path = RESULTS_DIR / "metrics_test.csv"
-    metrics_test_df.to_csv(metrics_test_path, index=False)
-    log(f"Wrote: {metrics_test_path}", level=LogStyle.success)
-
-    # Metrics barplot (exclude ECE)
-    barplot_path = RESULTS_DIR / "metrics_barplot.png"
-    plot_metrics_barplot(
-        metrics_df=metrics_test_df[["model_name", "accuracy", "macro_precision", "macro_recall", "macro_f1"]],
-        out_path=str(barplot_path),
+    metrics_test_df = pd.DataFrame(test_metrics_rows).sort_values(
+        "model_name",
+        key=lambda column: column.map(model_sort_key),
     )
-    log(f"Wrote: {barplot_path}", level=LogStyle.success)
+    metrics_test_df.to_csv(RESULTS_DIR / "metrics_test.csv", index=False)
 
-    # Cross-validation (train only)
+    plot_metrics_barplot(
+        metrics_df=metrics_test_df[
+            ["model_name", "accuracy", "macro_precision", "macro_recall", "macro_f1"]
+        ],
+        output_path=RESULTS_DIR / "metrics_barplot.png",
+    )
+
     print_section("CROSS-VALIDATION (TRAIN ONLY)")
     cv_metrics = run_cross_validation(models=models, X_train=X_train, y_train=y_train)
+    metrics_cv_df = pd.DataFrame(asdict(item) for item in cv_metrics).sort_values(
+        "model_name",
+        key=lambda column: column.map(model_sort_key),
+    )
+    metrics_cv_df.to_csv(RESULTS_DIR / "metrics_cv.csv", index=False)
 
-    cv_rows = [
-        {
-            "model_name": c.model_name,
-            "accuracy_mean": c.accuracy_mean,
-            "accuracy_std": c.accuracy_std,
-            "macro_precision_mean": c.macro_precision_mean,
-            "macro_precision_std": c.macro_precision_std,
-            "macro_recall_mean": c.macro_recall_mean,
-            "macro_recall_std": c.macro_recall_std,
-            "macro_f1_mean": c.macro_f1_mean,
-            "macro_f1_std": c.macro_f1_std,
-        }
-        for c in cv_metrics
-    ]
-
-    metrics_cv_df = pd.DataFrame(cv_rows).sort_values("model_name").reset_index(drop=True)
-    metrics_cv_path = RESULTS_DIR / "metrics_cv.csv"
-    metrics_cv_df.to_csv(metrics_cv_path, index=False)
-    log(f"Wrote: {metrics_cv_path}", level=LogStyle.success)
-
-    return metrics_test_df, metrics_cv_df, per_class_dfs
-
-
-def canonical_model_order(model_name: str) -> int:
-    """Canonical order used in paper tables."""
-    order = {
-        MODEL_RANDOM_FOREST: 0,
-        MODEL_LINEAR_SVM: 1,
-        MODEL_GAUSSIAN_NB: 2,
-    }
-    return order.get(model_name, 999)
+    return (
+        metrics_test_df.reset_index(drop=True),
+        metrics_cv_df.reset_index(drop=True),
+        per_class_tables,
+    )

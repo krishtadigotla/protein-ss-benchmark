@@ -24,6 +24,7 @@ from typing import Iterable, Optional
 @dataclass(frozen=True)
 class LogStyle:
     """Simple log style markers."""
+
     info: str = "INFO"
     warn: str = "WARN"
     error: str = "ERROR"
@@ -116,7 +117,9 @@ def copy_file(src: Path, dst: Path, *, overwrite: bool = True) -> Path:
     return dst
 
 
-def copy_many(files: Iterable[Path], dest_dir: Path, *, overwrite: bool = True) -> list[Path]:
+def copy_many(
+    files: Iterable[Path], dest_dir: Path, *, overwrite: bool = True
+) -> list[Path]:
     """
     Copy many files into a destination directory.
 
